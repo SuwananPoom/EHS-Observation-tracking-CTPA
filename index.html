@@ -327,12 +327,21 @@ function authUserName(){
   var s = window.CTPA_AUTH && window.CTPA_AUTH.session;
   return (s && s.user && s.user.email) || "";
 }
+/* DIRECT-CUSTOMER CONTRACTORS (2026-12-25): contractors with no GC Manager of
+   their own. Their closures use a SINGLE approval stage — Submit goes straight
+   to PENDING PMC APPROVAL and the PMC Manager's sign-off closes the record. All
+   other contractors keep the unchanged two-stage GC → PMC workflow. */
+var SINGLE_STAGE_COMPANIES = ["lantro"];
+function isSingleStageCompany(o){
+  var co = ((o && o.company) || "").toLowerCase();
+  return SINGLE_STAGE_COMPANIES.some(function(k){ return co.indexOf(k) !== -1; });
+}
 function canCreate(){ var r = userRole(); return r !== "viewer"; }
 function canEdit(){
   var r = userRole();
   /* LM roles included so LM users can open the Edit form to enter/save
      Closed Date and Closed By when closing an observation. */
-  return r === "dayone_admin" || r === "dayone_user" || r === "ms_user" || r === "pmc_manager" || r === "pmc_user" || r === "lm_user" || r === "lm_gc";
+  return r === "dayone_admin" || r === "dayone_user" || r === "ms_user" || r === "pmc_manager" || r === "pmc_user" || r === "lm_user" || r === "lm_gc" || r === "lantro_user";
 }
 function canDelete(){
   var r = userRole();
@@ -1923,7 +1932,7 @@ function logLoad(limit){
 }
 
 
-var COMPANIES = ["PMC", "Ritta", "Longmotive", "Other"];
+var COMPANIES = ["PMC", "Ritta", "Longmotive", "Lantro", "Other"];   /* Lantro added 2026-12-25 (direct customer contractor) */
 var C = {
   bg: "#F0F4F8",
   card: "#FFFFFF",
@@ -2073,6 +2082,10 @@ function effAp(o){
        never Approved Closed. No GC sign-off → PENDING REVIEW (awaiting GC). */
     var hasGC = !!(o && o.clientApprovedBy), hasPMC = !!(o && o.lpApprovedBy);
     if(hasGC && hasPMC) return "APPROVED CLOSED";
+    /* SINGLE-STAGE (2026-12-25): a direct-customer contractor record carries
+       gcStageSkipped — the GC stage does not exist for it, so the PMC sign-off
+       alone completes the closure. Two-stage records are unaffected. */
+    if(hasPMC && o && o.gcStageSkipped) return "APPROVED CLOSED";
     if(hasGC) return "PENDING PMC APPROVAL";
     return "PENDING REVIEW";
   }
@@ -2111,6 +2124,7 @@ function effStatus(o){
        approval is never treated as PMC approval or final closure. */
     var hasGC = !!o.clientApprovedBy, hasPMC = !!o.lpApprovedBy;
     if(hasGC && hasPMC) return "CLOSED";
+    if(hasPMC && o.gcStageSkipped) return "CLOSED";   /* single-stage contractor: PMC alone closes */
     return "PENDING_VERIFY";
   }
   return o.status;
@@ -8230,19 +8244,22 @@ function App(_refApp) {
       toast$("Cannot submit — After-fix photo required / ต้องแนบรูปหลังแก้ไขก่อน", "err");
       return;
     }
+    var singleStage = isSingleStageCompany(target);
     applyTo(id, {
-      approvalStatus: "PENDING REVIEW",
-      /* WORKFLOW (per latest spec): once the required After photo is submitted the
-         observation moves to PENDING VERIFY — Awaiting GC Manager Review. GC
-         approval keeps PENDING_VERIFY (awaiting PMC); only PMC approval closes. */
+      /* WORKFLOW: once the required After photo is submitted the observation moves
+         to PENDING VERIFY. Two-stage contractors await the GC Manager first; a
+         direct-customer contractor (no GC Manager) goes straight to the PMC stage. */
+      approvalStatus: singleStage ? "PENDING PMC APPROVAL" : "PENDING REVIEW",
       status: "PENDING_VERIFY",
       submittedForClosureBy: ctpaUser() || "Anonymous",
       submittedForClosureDate: nowStamp(),
       clientApprovedBy: "", clientApprovedDate: "",
-      lpApprovedBy: "", lpApprovedDate: ""
+      lpApprovedBy: "", lpApprovedDate: "",
+      gcStageSkipped: singleStage ? "Direct customer contractor — no GC stage" : ""
     });
-    logEvent("SUBMIT_CLOSURE", id, "Submitted for closure by " + (ctpaUser() || "Anonymous"));
-    toast$("Submitted for closure");
+    logEvent("SUBMIT_CLOSURE", id, "Submitted for closure by " + (ctpaUser() || "Anonymous") +
+      (singleStage ? " — GC stage not applicable (direct customer contractor); awaiting PMC Manager" : ""));
+    toast$(singleStage ? "Submitted for closure — awaiting PMC Manager (no GC stage for this contractor)" : "Submitted for closure");
   };
   /* Two-step closure approval:
        Step 1 — GC Manager (CLIENT role) reviews PENDING REVIEW → sets PENDING PMC APPROVAL
@@ -8305,7 +8322,7 @@ function App(_refApp) {
       patch.lpApprovedDate = nowStamp();
       patch.approvalStatus = "APPROVED CLOSED";
       patch.status = "CLOSED";
-      patch.approvedBy = "GC Manager + PMC Manager";
+      patch.approvedBy = target.clientApprovedBy ? "GC Manager + PMC Manager" : "PMC Manager (single-stage — direct customer contractor)";
       patch.approvedDate = nowStamp();
       patch.closed = td();
       patch.closedBy = who + " (PMC via approval)";
@@ -9109,7 +9126,7 @@ function App(_refApp) {
   },
     /*#__PURE__*/React.createElement("div", { style: { textAlign: "right", lineHeight: 1.3 } },
       /*#__PURE__*/React.createElement("div", { style: { fontSize: 11, fontWeight: 700, color: C.text, maxWidth: 90, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, authProfile ? (authProfile.name || authProfile.email || "User") : (ctpaUser() || "User")),
-      /*#__PURE__*/React.createElement("div", { style: { fontSize: 9, color: "#00AA66", fontWeight: 600 } }, authProfile ? (authProfile.__fallback ? "\u26A0 \u0E42\u0E2B\u0E25\u0E14\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u2014 \u0E01\u0E33\u0E25\u0E31\u0E07\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48 / Role not loaded, retrying\u2026" : (({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",viewer:"Viewer"})[authProfile.role] || (authProfile.role || "").replace(/_/g," "))) : "")
+      /*#__PURE__*/React.createElement("div", { style: { fontSize: 9, color: "#00AA66", fontWeight: 600 } }, authProfile ? (authProfile.__fallback ? "\u26A0 \u0E42\u0E2B\u0E25\u0E14\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u2014 \u0E01\u0E33\u0E25\u0E31\u0E07\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48 / Role not loaded, retrying\u2026" : (({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",lantro_user:"Lantro User",viewer:"Viewer"})[authProfile.role] || (authProfile.role || "").replace(/_/g," "))) : "")
     ),
     /*#__PURE__*/React.createElement("button", {
       onClick: onLogout,
@@ -13537,7 +13554,7 @@ function AdminUsersView(_ref) {
   var _form   = React.useState({ email:"", name:"", company:"DayOne", role:"viewer", password:"" }),
     form = _form[0], setForm = _form[1];
 
-  var ROLES = ["dayone_admin","dayone_user","ms_user","pmc_manager","pmc_user","lm_gc","lm_user","ritta_gc","ritta_user","viewer"];
+  var ROLES = ["dayone_admin","dayone_user","ms_user","pmc_manager","pmc_user","lm_gc","lm_user","ritta_gc","ritta_user","lantro_user","viewer"];
   var COMPANIES = ["DayOne","Microsoft","BV","LM","Ritta","Lantro"];   /* Lantro added 2026-12-25 */
 
   function load() {
@@ -13605,7 +13622,7 @@ function AdminUsersView(_ref) {
       React.createElement("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 16 } },
         React.createElement("div", null, React.createElement("label", { style: lSt }, "Role"),
           React.createElement("select", { style: iSt, value: form.role, onChange: function(e){ setForm(Object.assign({}, form, { role: e.target.value })); } },
-            ROLES.map(function(r){ return React.createElement("option", { key: r, value: r }, ({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",viewer:"Viewer"})[r] || r); })
+            ROLES.map(function(r){ return React.createElement("option", { key: r, value: r }, ({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",lantro_user:"Lantro User",viewer:"Viewer"})[r] || r); })
           )
         ),
         React.createElement("div", null, React.createElement("label", { style: lSt }, "Company"),
@@ -13641,7 +13658,7 @@ function AdminUsersView(_ref) {
               ),
               React.createElement("td", { style: { padding: "9px 12px" } },
                 React.createElement("select", { value: u.role || "viewer", style: { fontSize: 11, border: "1px solid #E2E8F0", borderRadius: 6, padding: "3px 6px" }, onChange: function(e){ updateUser(u.id, { role: e.target.value }); } },
-                  ROLES.map(function(r){ return React.createElement("option", { key: r, value: r }, ({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",viewer:"Viewer"})[r] || r); })
+                  ROLES.map(function(r){ return React.createElement("option", { key: r, value: r }, ({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",lantro_user:"Lantro User",viewer:"Viewer"})[r] || r); })
                 )
               ),
               React.createElement("td", { style: { padding: "9px 12px" } },
@@ -13666,8 +13683,8 @@ function AdminAccessView(_ref) {
   var setView = _ref.setView;
   var _u = React.useState([]), users = _u[0], setUsers = _u[1];
   var _b = React.useState(true), busy = _b[0], setBusy = _b[1];
-  var ROLE_LABELS = { dayone_admin:"DayOne Admin", dayone_user:"DayOne User", ms_user:"Microsoft User", pmc_manager:"PMC Manager", pmc_user:"PMC User", lm_gc:"LM GC Manager", lm_user:"LM User", ritta_gc:"Ritta GC Manager", ritta_user:"Ritta User", viewer:"Viewer" };
-  var ROLE_PERMS  = { dayone_admin:"Full access", dayone_user:"Create / Edit / Delete / Approve GC & PMC", ms_user:"Create / Edit / Delete", pmc_manager:"Create / Edit / Delete / Approve PMC", pmc_user:"Create / Edit", lm_gc:"Create / Approve GC", lm_user:"Create only", ritta_gc:"Create / Approve GC", ritta_user:"Create only", viewer:"Read only" };
+  var ROLE_LABELS = { dayone_admin:"DayOne Admin", dayone_user:"DayOne User", ms_user:"Microsoft User", pmc_manager:"PMC Manager", pmc_user:"PMC User", lm_gc:"LM GC Manager", lm_user:"LM User", ritta_gc:"Ritta GC Manager", ritta_user:"Ritta User", lantro_user:"Lantro User", viewer:"Viewer" };
+  var ROLE_PERMS  = { dayone_admin:"Full access", dayone_user:"Create / Edit / Delete / Approve GC & PMC", ms_user:"Create / Edit / Delete", pmc_manager:"Create / Edit / Delete / Approve PMC", pmc_user:"Create / Edit", lm_gc:"Create / Approve GC", lm_user:"Create only", ritta_gc:"Create / Approve GC", ritta_user:"Create only", lantro_user:"Create / Edit (single-stage: PMC verifies)", viewer:"Read only" };
 
   React.useEffect(function(){
     if (!supabaseClient) return;
@@ -14572,7 +14589,7 @@ function AdminApprovalHistoryView(_ref) {
               React.createElement("td", { style: { padding: "8px 12px" } }, React.createElement("span", { style: { display: "inline-block", padding: "2px 8px", borderRadius: 10, fontSize: 10, fontWeight: 700, background: acBg, color: acColor } }, r.action)),
               React.createElement("td", { style: { padding: "8px 12px" } }, r.approved_by),
               React.createElement("td", { style: { padding: "8px 12px", color: "#475569" } }, r.company || "—"),
-              React.createElement("td", { style: { padding: "8px 12px", color: "#475569" } }, r.role ? (({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",viewer:"Viewer"})[r.role] || r.role.replace(/_/g," ")) : "—"),
+              React.createElement("td", { style: { padding: "8px 12px", color: "#475569" } }, r.role ? (({dayone_admin:"DayOne Admin",dayone_user:"DayOne User",ms_user:"Microsoft User",pmc_manager:"PMC Manager",pmc_user:"PMC User",lm_gc:"LM GC Manager",lm_user:"LM User",ritta_gc:"Ritta GC Manager",ritta_user:"Ritta User",lantro_user:"Lantro User",viewer:"Viewer"})[r.role] || r.role.replace(/_/g," ")) : "—"),
               React.createElement("td", { style: { padding: "8px 12px", color: "#64748B" } }, r.approved_at ? new Date(r.approved_at).toLocaleString() : "—"),
               React.createElement("td", { style: { padding: "8px 12px", color: "#475569", maxWidth: 180 } }, r.remarks || "—")
             );
