@@ -2338,11 +2338,18 @@ function fmtWeekRange(s, e){
   var sTxt = parseInt(sm[3],10) + (sm[2] === em[2] && sm[1] === em[1] ? "" : " " + MN[parseInt(sm[2],10)-1]);
   return sTxt + "–" + parseInt(em[3],10) + " " + MN[parseInt(em[2],10)-1] + " " + em[1];
 }
-function weeklyPeriodsForYear(obsArr, yearStr){
+/* Dashboard week-dropdown horizon: the list keeps counting past the selected
+   year's last calendar week (continuous project week numbers, same anchor) so
+   that every week through W100 is selectable. Display/query-level only — week
+   membership stays a pure date-range test; nothing is read from or written to
+   any record. Callers that do not pass the horizon are unchanged. */
+var CTPA_WEEK_LIST_THROUGH = 100;
+function weeklyPeriodsForYear(obsArr, yearStr, throughWeekNo){
   var y = parseInt(yearStr, 10);
   if(!y) return [];
   var first = weekNoOfDateStr(y + "-01-01");
   var last  = weekNoOfDateStr(y + "-12-31");
+  if(throughWeekNo && throughWeekNo > last) last = throughWeekNo;   /* extend, never shorten */
   var list = [];
   for(var n = first; n <= last; n++){
     var st = weekStartUTC(n), en = st + 6 * 86400000;
@@ -8032,8 +8039,9 @@ function App(_refApp) {
      MONTHLY = months in the chart range. Never written back to the database. */
   var __dsYears = (function(){ var s = {}; obs.forEach(function(o){ var m = (o.date||"").match(/^(\d{4})-/); if(m) s[m[1]] = true; }); return Object.keys(s).sort(); })();
   var qYearEff = qYear || (__dsYears.length ? __dsYears[__dsYears.length-1] : "");
-  /* Weekly periods for the selected year — existing o.week labels + validated custom weeks */
-  var __wkPeriods = useMemo(function(){ return weeklyPeriodsForYear(obs, qYearEff); }, [obs, qYearEff]);
+  /* Weekly periods for the dashboard dropdown: the selected year's calendar-anchored
+     weeks, continued through W100 (CTPA_WEEK_LIST_THROUGH). UI list only. */
+  var __wkPeriods = useMemo(function(){ return weeklyPeriodsForYear(obs, qYearEff, CTPA_WEEK_LIST_THROUGH); }, [obs, qYearEff]);
   /* Selected week object at App scope (for cut-off default + header display) */
   var __wkSelApp = null;
   for(var __wi = 0; __wi < __wkPeriods.length; __wi++){ if(__wkPeriods[__wi].id === qWeek){ __wkSelApp = __wkPeriods[__wi]; break; } }
@@ -10505,9 +10513,9 @@ function App(_refApp) {
         value: qYearEff, onChange: function(e){ setQYear(e.target.value); },
         style: { fontSize: 11, padding: "6px 10px", borderRadius: 8, border: "1.5px solid " + C.border, background: "#fff", color: C.text, fontWeight: 700 } },
         __dsYears.map(function(y){ return /*#__PURE__*/React.createElement("option", { key: y, value: y }, y); })),
-      /* Week dropdown (Weekly only): All Weeks + the system's existing weekly periods
-         (from stored o.week labels, ranges from actual record dates) + valid custom weeks.
-         Sorted by start date; follows the selected year. UI state only — never written. */
+      /* Week dropdown (Weekly only): All Weeks + calendar-anchored weeks from the
+         selected year's first week continued through W100 (CTPA_WEEK_LIST_THROUGH).
+         Chronological; 7 days each. UI state only — never written. */
       qPeriod === "WEEKLY" && /*#__PURE__*/React.createElement("select", {
         value: qWeek, onChange: function(e){ setQWeek(e.target.value); },
         style: { fontSize: 11, padding: "6px 10px", borderRadius: 8, border: "1.5px solid " + C.border, background: "#fff", color: C.text, fontWeight: 600, maxWidth: 230 } },
